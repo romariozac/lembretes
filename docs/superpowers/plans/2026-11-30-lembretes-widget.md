@@ -6,7 +6,7 @@
 
 **Architecture:** Um módulo `app` em Kotlin. Toda alteração passa pelo `TaskRepository`, que grava no Room, agenda ou cancela o alarme (`ReminderScheduler`) e atualiza o widget (`WidgetUpdater`). A lógica pura (ordenação, regras de agendamento, datas e avisos) fica em `util` e é testada na JVM. A integração com o Android (AlarmManager, notificações, Glance, telas Compose) fica nas bordas.
 
-**Tech Stack:** Kotlin 2.4.21 (Kotlin embutido do AGP 9.5.3), Gradle 9.9.3, Jetpack Compose (BOM 2026.11.01) + Material 3, Glance 1.2.0, Room 2.8.5 + KSP 2.3.14, Navigation Compose 2.10.2, Coroutines 1.11.0, JUnit 4.
+**Tech Stack:** Kotlin 2.4.21 (Kotlin embutido do AGP 9.5.3), Gradle 9.9.3, Jetpack Compose (BOM 2026.11.01) + Material 3, Glance 1.2.0 (com WorkManager 2.12.0), Room 2.8.5 + KSP 2.3.14, Navigation Compose 2.10.2, Coroutines 1.11.0, JUnit 4.
 
 **Especificação:** `docs/superpowers/specs/2026-11-30-lembretes-widget-design.md`
 
@@ -159,6 +159,7 @@ navigation = "2.10.2"
 coreKtx = "1.19.1"
 room = "2.8.5"
 glance = "1.2.0"
+work = "2.12.0"
 coroutines = "1.11.0"
 junit = "4.13.2"
 
@@ -176,6 +177,7 @@ androidx-room-ktx = { group = "androidx.room", name = "room-ktx", version.ref = 
 androidx-room-compiler = { group = "androidx.room", name = "room-compiler", version.ref = "room" }
 androidx-glance-appwidget = { group = "androidx.glance", name = "glance-appwidget", version.ref = "glance" }
 androidx-glance-material3 = { group = "androidx.glance", name = "glance-material3", version.ref = "glance" }
+androidx-work-runtime = { group = "androidx.work", name = "work-runtime", version.ref = "work" }
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }
 kotlinx-coroutines-test = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-test", version.ref = "coroutines" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
@@ -231,6 +233,7 @@ dependencies {
     ksp(libs.androidx.room.compiler)
     implementation(libs.androidx.glance.appwidget)
     implementation(libs.androidx.glance.material3)
+    implementation(libs.androidx.work.runtime)
     implementation(libs.kotlinx.coroutines.android)
 
     testImplementation(libs.junit)
@@ -291,7 +294,7 @@ dependencies {
     <string name="back">Voltar</string>
     <string name="banner_notifications">As notificações estão desativadas</string>
     <string name="banner_notifications_action">Ativar</string>
-    <string name="banner_exact">Os lembretes podem atrasar alguns minutos</string>
+    <string name="banner_exact">Os lembretes podem atrasar até 1 hora</string>
     <string name="banner_exact_action">Permitir</string>
     <string name="channel_name">Lembretes</string>
     <string name="action_complete">Concluir</string>
@@ -1749,6 +1752,7 @@ class ReminderReceiver : BroadcastReceiver() {
 ```kotlin
 package app.lembretes.reminder
 
+import android.app.AlarmManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -1760,8 +1764,19 @@ import app.lembretes.LembretesApp
  */
 class SystemEventsReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action !in HANDLED_ACTIONS) return
         val container = (context.applicationContext as LembretesApp).container
         launchAsync(container.appScope) { container.repository.rescheduleAll() }
+    }
+
+    private companion object {
+        val HANDLED_ACTIONS = setOf(
+            Intent.ACTION_BOOT_COMPLETED,
+            Intent.ACTION_MY_PACKAGE_REPLACED,
+            Intent.ACTION_TIME_CHANGED,
+            Intent.ACTION_TIMEZONE_CHANGED,
+            AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED,
+        )
     }
 }
 ```
@@ -1873,11 +1888,13 @@ class TasksWidgetReceiver : GlanceAppWidgetReceiver() {
 package app.lembretes
 
 import android.content.Context
+import android.util.Log
 import app.lembretes.data.AppDatabase
 import app.lembretes.data.TaskRepository
 import app.lembretes.reminder.AlarmReminderScheduler
 import app.lembretes.widget.GlanceWidgetUpdater
 import java.time.Clock
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -1889,8 +1906,11 @@ class AppContainer(context: Context) {
     /** Só os milissegundos importam; o fuso é lido na hora de mostrar, com ZoneId.systemDefault(). */
     val clock: Clock = Clock.systemUTC()
 
-    /** Escopo para trabalho que não pertence a uma tela (receivers, widget). */
-    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    /** Escopo para trabalho que não pertence a uma tela (receivers, widget). Erros vão para o log em vez de derrubar o app. */
+    val appScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Default +
+            CoroutineExceptionHandler { _, e -> Log.e("Lembretes", "Falha em trabalho em segundo plano", e) },
+    )
 
     val repository = TaskRepository(
         dao = AppDatabase.build(appContext).taskDao(),
@@ -3113,7 +3133,7 @@ Toque e segure num espaço vazio da tela inicial, escolha **Widgets**, procure *
 ## Permissões
 
 - **Notificações** (Android 13+): o app pede ao salvar uma tarefa com lembrete.
-- **Alarmes e lembretes** (Android 12+): sem ela, o lembrete pode chegar alguns minutos atrasado. Se estiver desligada, a lista mostra um aviso com o botão **Permitir**.
+- **Alarmes e lembretes** (Android 12+): sem ela, o lembrete pode chegar até 1 hora atrasado. Se estiver desligada, a lista mostra um aviso com o botão **Permitir**.
 
 ## Roteiro de verificação manual
 

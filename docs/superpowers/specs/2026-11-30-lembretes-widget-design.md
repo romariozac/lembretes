@@ -125,7 +125,7 @@ Leitura: `observePending(): Flow<List<Task>>`,
 - Se `AlarmManager.canScheduleExactAlarms()` for verdadeiro (ou o Android for
   anterior ao 12), usa `setExactAndAllowWhileIdle(RTC_WAKEUP, dueAt, …)`.
 - Caso contrário, usa `setAndAllowWhileIdle(RTC_WAKEUP, dueAt, …)`. O lembrete
-  chega, mas pode atrasar alguns minutos.
+  chega, mas pode atrasar até 1 hora (janela que o Android 12+ permite).
 - Regra pura (em `util`): só agenda se a tarefa estiver pendente, tiver `dueAt`
   e `dueAt > agora`.
 
@@ -182,7 +182,7 @@ aceita dois tipos de entrada vindos do widget e da notificação:
   pendente com lembrete no futuro **e** falta uma permissão:
   - notificações bloqueadas → "As notificações estão desativadas" + botão
     "Ativar", que abre as configurações de notificação do app;
-  - alarme exato negado → "Os lembretes podem atrasar alguns minutos" + botão
+  - alarme exato negado → "Os lembretes podem atrasar até 1 hora" + botão
     "Permitir", que abre `ACTION_REQUEST_SCHEDULE_EXACT_ALARM`.
   Se faltarem as duas, mostra primeiro o de notificações.
 
