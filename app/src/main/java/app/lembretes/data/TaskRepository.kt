@@ -6,8 +6,12 @@ import app.lembretes.util.sortCompleted
 import app.lembretes.util.sortPending
 import app.lembretes.widget.WidgetUpdater
 import java.time.Clock
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * Ponto único de alteração de tarefas (app, widget e notificação passam por aqui).
@@ -19,6 +23,9 @@ class TaskRepository(
     private val widgetUpdater: WidgetUpdater,
     private val clock: Clock,
 ) {
+    /** Serializa as alterações: leitura, gravação e alarme de uma operação não se misturam com os de outra. */
+    private val mutex = Mutex()
+
     fun observePending(): Flow<List<Task>> = dao.observePending().map { sortPending(it) }
 
     fun observeCompleted(): Flow<List<Task>> = dao.observeCompleted().map { sortCompleted(it) }
@@ -27,27 +34,39 @@ class TaskRepository(
 
     suspend fun get(id: Long): Task? = dao.get(id)
 
-    /** Cria (id == 0) ou atualiza a tarefa e devolve o id dela. */
+    /**
+     * Cria (id == 0) ou atualiza a tarefa e devolve o id dela.
+     * Ao atualizar, só título, nota e lembrete vêm de [task]; o resto é lido do banco, para uma tela
+     * aberta há tempo não desfazer uma conclusão feita pelo widget ou pela notificação.
+     * Se a tarefa foi excluída nesse meio-tempo, nada é gravado.
+     */
     suspend fun save(task: Task): Long {
-        val clean = task.copy(title = task.title.trim(), notes = task.notes.trim())
-        require(clean.title.isNotEmpty()) { "O título não pode ficar vazio" }
-        val saved = if (clean.id == 0L) {
-            val created = clean.copy(createdAt = now())
-            created.copy(id = dao.insert(created))
-        } else {
-            dao.update(clean)
-            clean
+        val title = task.title.trim()
+        require(title.isNotEmpty()) { "O título não pode ficar vazio" }
+        val notes = task.notes.trim()
+        val id = mutate {
+            val saved = if (task.id == 0L) {
+                val created = task.copy(title = title, notes = notes, createdAt = now())
+                created.copy(id = dao.insert(created))
+            } else {
+                val current = dao.get(task.id) ?: return@mutate task.id
+                current.copy(title = title, notes = notes, dueAt = task.dueAt).also { dao.update(it) }
+            }
+            scheduler.dismissNotification(saved.id)
+            syncAlarm(saved)
+            saved.id
         }
-        scheduler.dismissNotification(saved.id)
-        syncAlarm(saved)
         widgetUpdater.update()
-        return saved.id
+        return id
     }
 
     suspend fun complete(id: Long) {
-        val task = dao.get(id)
-        if (task != null && !task.done) {
-            dao.update(task.copy(done = true, completedAt = now()))
+        mutate {
+            val task = dao.get(id)
+            if (task != null && !task.done) {
+                dao.update(task.copy(done = true, completedAt = now()))
+            }
+            // Mesmo se já estava concluída: fecha alarme ou notificação que tenham sobrado.
             scheduler.cancel(id)
             scheduler.dismissNotification(id)
         }
@@ -55,31 +74,48 @@ class TaskRepository(
     }
 
     suspend fun reopen(id: Long) {
-        val task = dao.get(id)
-        if (task != null && task.done) {
-            val reopened = task.copy(done = false, completedAt = null)
-            dao.update(reopened)
-            syncAlarm(reopened)
+        mutate {
+            val task = dao.get(id)
+            if (task != null && task.done) {
+                val reopened = task.copy(done = false, completedAt = null)
+                dao.update(reopened)
+                syncAlarm(reopened)
+            }
         }
         widgetUpdater.update()
     }
 
     suspend fun delete(id: Long) {
-        dao.delete(id)
-        scheduler.cancel(id)
-        scheduler.dismissNotification(id)
+        mutate {
+            dao.delete(id)
+            scheduler.cancel(id)
+            scheduler.dismissNotification(id)
+        }
         widgetUpdater.update()
     }
 
-    /** Reagenda os alarmes de todas as pendentes (após reinício, atualização, mudança de hora). */
+    /**
+     * Agenda de novo os alarmes das pendentes com lembrete no futuro (após reinício, atualização,
+     * mudança de hora). Não cancela nada: o alarme aproximado de um lembrete que acabou de vencer
+     * ainda pode estar a caminho.
+     */
     suspend fun rescheduleAll() {
-        dao.getPending().forEach { syncAlarm(it) }
+        mutate {
+            val now = now()
+            dao.getPending().forEach { task ->
+                val dueAt = task.dueAt
+                if (dueAt != null && shouldSchedule(task, now)) scheduler.schedule(task.id, dueAt)
+            }
+        }
         widgetUpdater.update()
     }
 
-    /** Chamado quando o alarme dispara. Devolve a tarefa a notificar, ou null se não há mais o que avisar. */
+    /**
+     * Chamado quando o alarme dispara. Devolve a tarefa a notificar, ou null se não há o que avisar:
+     * tarefa excluída, concluída, sem lembrete ou com o lembrete mudado para mais tarde.
+     */
     suspend fun onReminderFired(id: Long): Task? {
-        val task = dao.get(id)?.takeIf { !it.done }
+        val task = dao.get(id)?.takeIf { !it.done && it.dueAt != null && it.dueAt <= now() }
         widgetUpdater.update()
         return task
     }
@@ -94,4 +130,8 @@ class TaskRepository(
     }
 
     private fun now(): Long = clock.millis()
+
+    /** Alterações rodam uma por vez e vão até o fim mesmo se quem pediu for cancelado (ex.: tela fechada). */
+    private suspend fun <T> mutate(block: suspend () -> T): T =
+        withContext(NonCancellable) { mutex.withLock { block() } }
 }

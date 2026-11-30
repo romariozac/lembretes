@@ -89,17 +89,19 @@ class TaskRepositoryTest {
     }
 
     @Test
-    fun `concluir tarefa já concluída ou inexistente só atualiza o widget`() = runTest {
+    fun `concluir de novo ou tarefa inexistente só fecha alarme e notificação`() = runTest {
         val id = repository.save(Task(title = "Feita"))
         repository.complete(id)
+        val completedAt = dao.get(id)!!.completedAt
         scheduler.calls.clear()
         widget.updates = 0
 
         repository.complete(id)
         repository.complete(999)
 
-        assertEquals(emptyList<String>(), scheduler.calls)
+        assertEquals(listOf("cancel $id", "dismiss $id", "cancel 999", "dismiss 999"), scheduler.calls)
         assertEquals(2, widget.updates)
+        assertEquals(completedAt, dao.get(id)!!.completedAt)
     }
 
     @Test
@@ -154,7 +156,7 @@ class TaskRepositoryTest {
     }
 
     @Test
-    fun `reagendar tudo agenda só pendentes com lembrete no futuro`() = runTest {
+    fun `reagendar tudo só agenda pendentes com lembrete no futuro e não cancela nada`() = runTest {
         val future = repository.save(Task(title = "Futura", dueAt = now + 60_000))
         val past = repository.save(Task(title = "Passada", dueAt = now - 60_000))
         val noReminder = repository.save(Task(title = "Sem hora"))
@@ -165,16 +167,13 @@ class TaskRepositoryTest {
 
         repository.rescheduleAll()
 
-        assertEquals(
-            setOf("schedule $future at ${now + 60_000}", "cancel $past", "cancel $noReminder"),
-            scheduler.calls.toSet(),
-        )
+        assertEquals(listOf("schedule $future at ${now + 60_000}"), scheduler.calls)
         assertEquals(1, widget.updates)
     }
 
     @Test
     fun `alarme de tarefa pendente devolve a tarefa para notificar`() = runTest {
-        val id = repository.save(Task(title = "Remédio", dueAt = now + 60_000))
+        val id = repository.save(Task(title = "Remédio", dueAt = now))
         widget.updates = 0
 
         assertEquals("Remédio", repository.onReminderFired(id)?.title)
@@ -188,6 +187,44 @@ class TaskRepositoryTest {
 
         assertNull(repository.onReminderFired(id))
         assertNull(repository.onReminderFired(999))
+    }
+
+    @Test
+    fun `alarme de lembrete mudado para mais tarde é ignorado`() = runTest {
+        val id = repository.save(Task(title = "Remédio", dueAt = now + 60_000))
+
+        assertNull(repository.onReminderFired(id))
+    }
+
+    @Test
+    fun `salvar cópia antiga de tarefa concluída não a reabre`() = runTest {
+        val id = repository.save(Task(title = "Reunião", dueAt = now + 60_000))
+        val stale = dao.get(id)!!
+        repository.complete(id)
+        scheduler.calls.clear()
+
+        repository.save(stale.copy(title = "Reunião editada"))
+
+        val task = dao.get(id)!!
+        assertTrue(task.done)
+        assertEquals(now, task.completedAt)
+        assertEquals("Reunião editada", task.title)
+        assertEquals(listOf("dismiss $id", "cancel $id"), scheduler.calls)
+    }
+
+    @Test
+    fun `salvar tarefa já excluída não recria nem agenda`() = runTest {
+        val id = repository.save(Task(title = "Lixo", dueAt = now + 60_000))
+        val stale = dao.get(id)!!
+        repository.delete(id)
+        scheduler.calls.clear()
+        widget.updates = 0
+
+        assertEquals(id, repository.save(stale.copy(title = "Editada")))
+
+        assertNull(dao.get(id))
+        assertEquals(emptyList<String>(), scheduler.calls)
+        assertEquals(1, widget.updates)
     }
 
     @Test
