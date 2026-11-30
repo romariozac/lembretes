@@ -2974,6 +2974,10 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      # Os testes têm nomes com acento; o compilador precisa de um locale UTF-8.
+      LC_ALL: C.UTF-8
+      LANG: C.UTF-8
     steps:
       - uses: actions/checkout@v7
 
