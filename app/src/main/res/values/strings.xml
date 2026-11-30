@@ -25,6 +25,7 @@
     <string name="banner_exact_action">Permitir</string>
     <string name="channel_name">Lembretes</string>
     <string name="action_complete">Concluir</string>
+    <string name="widget_complete">Concluir %1$s</string>
     <string name="widget_name">Tarefas</string>
     <string name="widget_title">Tarefas</string>
     <string name="widget_description">Suas tarefas pendentes na tela inicial</string>
