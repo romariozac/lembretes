@@ -83,7 +83,7 @@ fun TaskEditScreen(viewModel: TaskEditViewModel, onClose: () -> Unit) {
     val onSave: () -> Unit = {
         val dueAt = state.dueAt
         val needsPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            dueAt != null && dueAt > now &&
+            dueAt != null && dueAt > viewModel.now() &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
         if (needsPermission) {

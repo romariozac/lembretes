@@ -2260,6 +2260,7 @@ git commit -m "feat: widget com lista de pendentes, horário, botão + e conclus
 - Test: `app/src/test/java/app/lembretes/ui/RoutesTest.kt`
 - Create: `app/src/main/java/app/lembretes/ui/edit/TaskEditViewModel.kt`
 - Create: `app/src/main/java/app/lembretes/ui/edit/TaskEditScreen.kt`
+- Test: `app/src/test/java/app/lembretes/ui/edit/TaskEditViewModelTest.kt`
 
 - [ ] **Step 1: Escrever o teste que falha**
 
@@ -2337,6 +2338,7 @@ Expected: `BUILD SUCCESSFUL` (4 testes).
 ```kotlin
 package app.lembretes.ui.edit
 
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.lembretes.data.Task
@@ -2365,8 +2367,11 @@ class TaskEditViewModel(
     private val repository: TaskRepository,
     private val clock: Clock,
     private val taskId: Long,
+    private val savedState: SavedStateHandle,
 ) : ViewModel() {
-    private val _state = MutableStateFlow(TaskEditState())
+    private val _state = MutableStateFlow(
+        TaskEditState(loading = taskId != Routes.NEW_TASK_ID, isNew = taskId == Routes.NEW_TASK_ID),
+    )
     val state: StateFlow<TaskEditState> = _state.asStateFlow()
 
     private var original: Task? = null
@@ -2375,19 +2380,25 @@ class TaskEditViewModel(
     init {
         viewModelScope.launch {
             if (taskId == Routes.NEW_TASK_ID) {
-                _state.value = TaskEditState(loading = false, isNew = true)
+                _state.value = TaskEditState(
+                    loading = false,
+                    isNew = true,
+                    title = savedState[KEY_TITLE] ?: "",
+                    notes = savedState[KEY_NOTES] ?: "",
+                    dueAt = if (savedState.contains(KEY_DUE_AT)) savedState.get<Long?>(KEY_DUE_AT) else null,
+                )
             } else {
                 val task = repository.get(taskId)
                 original = task
                 _state.value = if (task == null) {
-                    TaskEditState(loading = false, finished = true)
+                    TaskEditState(loading = false, isNew = false, finished = true)
                 } else {
                     TaskEditState(
                         loading = false,
                         isNew = false,
-                        title = task.title,
-                        notes = task.notes,
-                        dueAt = task.dueAt,
+                        title = savedState[KEY_TITLE] ?: task.title,
+                        notes = savedState[KEY_NOTES] ?: task.notes,
+                        dueAt = if (savedState.contains(KEY_DUE_AT)) savedState.get<Long?>(KEY_DUE_AT) else task.dueAt,
                     )
                 }
             }
@@ -2396,11 +2407,21 @@ class TaskEditViewModel(
 
     fun now(): Long = clock.millis()
 
-    fun onTitleChange(title: String) = _state.update { it.copy(title = title) }
+    fun onTitleChange(title: String) {
+        val clean = title.replace('\n', ' ')
+        savedState[KEY_TITLE] = clean
+        _state.update { it.copy(title = clean) }
+    }
 
-    fun onNotesChange(notes: String) = _state.update { it.copy(notes = notes) }
+    fun onNotesChange(notes: String) {
+        savedState[KEY_NOTES] = notes
+        _state.update { it.copy(notes = notes) }
+    }
 
-    fun onDueAtChange(dueAt: Long?) = _state.update { it.copy(dueAt = dueAt) }
+    fun onDueAtChange(dueAt: Long?) {
+        savedState[KEY_DUE_AT] = dueAt
+        _state.update { it.copy(dueAt = dueAt) }
+    }
 
     fun save() {
         val current = _state.value
@@ -2422,6 +2443,12 @@ class TaskEditViewModel(
             _state.update { it.copy(finished = true) }
         }
     }
+
+    private companion object {
+        const val KEY_TITLE = "title"
+        const val KEY_NOTES = "notes"
+        const val KEY_DUE_AT = "dueAt"
+    }
 }
 ```
 
@@ -2442,6 +2469,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -2456,6 +2484,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
+import androidx.compose.material3.TimePickerDialog
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
@@ -2463,6 +2492,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -2470,6 +2500,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -2480,6 +2511,7 @@ import app.lembretes.util.hourAndMinute
 import app.lembretes.util.suggestedDueAt
 import app.lembretes.util.toPickerDateMillis
 import java.time.ZoneId
+import kotlinx.coroutines.delay
 
 private enum class PickerStep { NONE, DATE, TIME }
 
@@ -2491,6 +2523,12 @@ fun TaskEditScreen(viewModel: TaskEditViewModel, onClose: () -> Unit) {
     var showDeleteDialog by rememberSaveable { mutableStateOf(false) }
     var pickerStep by rememberSaveable { mutableStateOf(PickerStep.NONE) }
     var pickedDate by rememberSaveable { mutableStateOf<Long?>(null) }
+    val now by produceState(viewModel.now()) {
+        while (true) {
+            delay(60_000 - value % 60_000)
+            value = viewModel.now()
+        }
+    }
 
     LaunchedEffect(state.finished) {
         if (state.finished) onClose()
@@ -2548,6 +2586,8 @@ fun TaskEditScreen(viewModel: TaskEditViewModel, onClose: () -> Unit) {
                 onValueChange = viewModel::onTitleChange,
                 label = { Text(stringResource(R.string.title_label)) },
                 singleLine = true,
+                enabled = !state.loading,
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                 modifier = Modifier.fillMaxWidth(),
             )
             OutlinedTextField(
@@ -2555,11 +2595,14 @@ fun TaskEditScreen(viewModel: TaskEditViewModel, onClose: () -> Unit) {
                 onValueChange = viewModel::onNotesChange,
                 label = { Text(stringResource(R.string.notes_label)) },
                 minLines = 3,
+                enabled = !state.loading,
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                 modifier = Modifier.fillMaxWidth(),
             )
             ReminderRow(
                 dueAt = state.dueAt,
-                now = viewModel.now(),
+                now = now,
+                enabled = !state.loading,
                 onPick = { pickerStep = PickerStep.DATE },
                 onClear = { viewModel.onDueAtChange(null) },
             )
@@ -2567,7 +2610,7 @@ fun TaskEditScreen(viewModel: TaskEditViewModel, onClose: () -> Unit) {
     }
 
     val zone = ZoneId.systemDefault()
-    val initialDueAt = state.dueAt ?: suggestedDueAt(viewModel.now(), zone)
+    val initialDueAt = state.dueAt ?: suggestedDueAt(now, zone)
 
     if (pickerStep == PickerStep.DATE) {
         val dateState = rememberDatePickerState(initialSelectedDateMillis = toPickerDateMillis(initialDueAt, zone))
@@ -2575,6 +2618,7 @@ fun TaskEditScreen(viewModel: TaskEditViewModel, onClose: () -> Unit) {
             onDismissRequest = { pickerStep = PickerStep.NONE },
             confirmButton = {
                 TextButton(
+                    enabled = dateState.selectedDateMillis != null,
                     onClick = {
                         pickedDate = dateState.selectedDateMillis
                         pickerStep = if (pickedDate != null) PickerStep.TIME else PickerStep.NONE
@@ -2592,8 +2636,9 @@ fun TaskEditScreen(viewModel: TaskEditViewModel, onClose: () -> Unit) {
     if (pickerStep == PickerStep.TIME) {
         val (hour, minute) = hourAndMinute(initialDueAt, zone)
         val timeState = rememberTimePickerState(initialHour = hour, initialMinute = minute, is24Hour = true)
-        AlertDialog(
+        TimePickerDialog(
             onDismissRequest = { pickerStep = PickerStep.NONE },
+            title = { Text(stringResource(R.string.reminder_label)) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -2607,8 +2652,9 @@ fun TaskEditScreen(viewModel: TaskEditViewModel, onClose: () -> Unit) {
             dismissButton = {
                 TextButton(onClick = { pickerStep = PickerStep.NONE }) { Text(stringResource(R.string.cancel)) }
             },
-            text = { TimePicker(state = timeState) },
-        )
+        ) {
+            TimePicker(state = timeState)
+        }
     }
 
     if (showDeleteDialog) {
@@ -2632,11 +2678,11 @@ fun TaskEditScreen(viewModel: TaskEditViewModel, onClose: () -> Unit) {
 }
 
 @Composable
-private fun ReminderRow(dueAt: Long?, now: Long, onPick: () -> Unit, onClear: () -> Unit) {
+private fun ReminderRow(dueAt: Long?, now: Long, enabled: Boolean, onPick: () -> Unit, onClear: () -> Unit) {
     Column {
         Text(stringResource(R.string.reminder_label), style = MaterialTheme.typography.labelLarge)
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onPick) {
+            TextButton(onClick = onPick, enabled = enabled) {
                 Text(
                     if (dueAt == null) {
                         stringResource(R.string.no_reminder)
@@ -2646,7 +2692,7 @@ private fun ReminderRow(dueAt: Long?, now: Long, onPick: () -> Unit, onClear: ()
                 )
             }
             if (dueAt != null) {
-                IconButton(onClick = onClear) {
+                IconButton(onClick = onClear, enabled = enabled) {
                     Icon(painterResource(R.drawable.ic_close), contentDescription = stringResource(R.string.remove_reminder))
                 }
             }
@@ -2658,6 +2704,115 @@ private fun ReminderRow(dueAt: Long?, now: Long, onPick: () -> Unit, onClear: ()
                 style = MaterialTheme.typography.bodySmall,
             )
         }
+    }
+}
+```
+
+- [ ] **Step 6b: Testes do ViewModel**
+
+**Arquivo:** `app/src/test/java/app/lembretes/ui/edit/TaskEditViewModelTest.kt`
+```kotlin
+package app.lembretes.ui.edit
+
+import androidx.lifecycle.SavedStateHandle
+import app.lembretes.data.FakeReminderScheduler
+import app.lembretes.data.FakeTaskDao
+import app.lembretes.data.FakeWidgetUpdater
+import app.lembretes.data.Task
+import app.lembretes.data.TaskRepository
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneOffset
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class TaskEditViewModelTest {
+    private val now = 1_000_000L
+    private val clock = Clock.fixed(Instant.ofEpochMilli(now), ZoneOffset.UTC)
+    private val dao = FakeTaskDao()
+    private val repository = TaskRepository(dao, FakeReminderScheduler(), FakeWidgetUpdater(), clock)
+
+    @Before
+    fun setUp() = Dispatchers.setMain(UnconfinedTestDispatcher())
+
+    @After
+    fun tearDown() = Dispatchers.resetMain()
+
+    private fun viewModel(taskId: Long, savedState: SavedStateHandle = SavedStateHandle()) =
+        TaskEditViewModel(repository, clock, taskId, savedState)
+
+    private suspend fun existingTask(): Long =
+        repository.save(Task(title = "Do banco", notes = "notas", dueAt = now + 60_000))
+
+    @Test
+    fun `tarefa inexistente fecha a tela`() = runTest {
+        val vm = viewModel(99L)
+        assertTrue(vm.state.value.finished)
+        assertFalse(vm.state.value.loading)
+    }
+
+    @Test
+    fun `editar carrega os dados da tarefa`() = runTest {
+        val vm = viewModel(existingTask())
+        val state = vm.state.value
+        assertFalse(state.isNew)
+        assertFalse(state.loading)
+        assertEquals("Do banco", state.title)
+        assertEquals("notas", state.notes)
+        assertEquals(now + 60_000, state.dueAt)
+    }
+
+    @Test
+    fun `texto digitado sobrevive à recriação`() = runTest {
+        val id = existingTask()
+        val saved = SavedStateHandle()
+        viewModel(id, saved).onTitleChange("Digitado")
+        assertEquals("Digitado", viewModel(id, saved).state.value.title)
+    }
+
+    @Test
+    fun `lembrete removido sobrevive à recriação`() = runTest {
+        val id = existingTask()
+        val saved = SavedStateHandle()
+        viewModel(id, saved).onDueAtChange(null)
+        assertNull(viewModel(id, saved).state.value.dueAt)
+    }
+
+    @Test
+    fun `título em branco não salva`() = runTest {
+        val vm = viewModel(0L)
+        vm.onTitleChange("   ")
+        vm.save()
+        assertTrue(dao.tasks.value.isEmpty())
+        assertFalse(vm.state.value.finished)
+    }
+
+    @Test
+    fun `salvar duas vezes cria uma tarefa só`() = runTest {
+        val vm = viewModel(0L)
+        vm.onTitleChange("Nova")
+        vm.save()
+        vm.save()
+        assertEquals(1, dao.tasks.value.size)
+    }
+
+    @Test
+    fun `quebra de linha no título vira espaço`() = runTest {
+        val vm = viewModel(0L)
+        vm.onTitleChange("a\nb")
+        assertEquals("a b", vm.state.value.title)
     }
 }
 ```
@@ -3203,7 +3358,7 @@ Em `docs/superpowers/specs/2026-11-30-lembretes-widget-design.md`:
 - [ ] **Step 4: Rodar tudo de novo**
 
 Run: `./gradlew clean testDebugUnitTest assembleDebug`
-Expected: `BUILD SUCCESSFUL`, com 46 testes passando.
+Expected: `BUILD SUCCESSFUL`, com 53 testes passando.
 
 - [ ] **Step 5: Commit**
 
