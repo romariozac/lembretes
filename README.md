@@ -10,10 +10,13 @@ Funciona no Android 8.0 ou mais novo.
 
 ## Instalar no celular
 
-1. No GitHub, abra a aba **Actions** do repositório e entre na execução mais recente do workflow **Android** que terminou com sucesso.
-2. Em **Artifacts**, baixe **lembretes-apk**. Vem um `.zip` com o `app-debug.apk` dentro.
+1. No GitHub, abra a aba **Actions** do repositório e entre na execução mais recente do workflow **Android** que terminou com sucesso. (é preciso estar logado no GitHub para baixar)
+2. Em **Artifacts**, baixe **lembretes-apk**. Vem um `.zip`: extraia e use o `app-debug.apk` que está dentro.
 3. Passe o `app-debug.apk` para o celular e toque nele para instalar.
 4. Se o Android pedir, permita "instalar apps desconhecidos" para o app que abriu o arquivo.
+5. Se o Google Play Protect avisar que o app é desconhecido, toque em **Instalar mesmo assim** (o app foi gerado por este repositório e não está na Play Store).
+
+Os arquivos das Actions expiram depois de 90 dias; use sempre uma execução recente.
 
 ## Adicionar o widget
 
@@ -34,6 +37,8 @@ Toque e segure num espaço vazio da tela inicial, escolha **Widgets**, procure *
 ## Desenvolvimento
 
 Requisitos: JDK 21 e Android SDK com `platforms;android-37.1` e `build-tools;36.0.0`. Crie o arquivo `local.properties` com `sdk.dir=/caminho/do/android-sdk`.
+
+Os testes têm nomes com acento: rode o Gradle num terminal com locale UTF-8 (por exemplo `export LC_ALL=C.UTF-8`).
 
 ```bash
 ./gradlew testDebugUnitTest   # testes de unidade
