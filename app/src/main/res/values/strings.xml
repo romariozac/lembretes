@@ -21,7 +21,7 @@
     <string name="back">Voltar</string>
     <string name="banner_notifications">As notificações estão desativadas</string>
     <string name="banner_notifications_action">Ativar</string>
-    <string name="banner_exact">Os lembretes podem atrasar alguns minutos</string>
+    <string name="banner_exact">Os lembretes podem atrasar até 1 hora</string>
     <string name="banner_exact_action">Permitir</string>
     <string name="channel_name">Lembretes</string>
     <string name="action_complete">Concluir</string>
