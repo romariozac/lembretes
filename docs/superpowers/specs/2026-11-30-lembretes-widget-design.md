@@ -44,8 +44,8 @@ uma notificação avisa da tarefa.
 
 - Nome do app: **Lembretes**.
 - `applicationId`: `app.lembretes`.
-- `minSdk` 26 (Android 8.0). `compileSdk` e `targetSdk` 36.
-- Textos da interface em português do Brasil, em `strings.xml`.
+- `minSdk` 26 (Android 8.0). `targetSdk` 36. `compileSdk` 37.1, exigido pelas bibliotecas atuais do Compose.
+- Textos da interface em português do Brasil, em `strings.xml`. Exceção: os rótulos de data ("Hoje", "Amanhã", "Ontem") ficam na função pura de formatação, para ela ser testável na JVM.
 - Um único módulo Gradle: `app`.
 
 ## 4. Modelo de dados
@@ -304,7 +304,7 @@ Para isso, as funções de `util` e o `TaskRepository` recebem o "agora" por um
 ## 12. Build e entrega
 
 - Workflow `.github/workflows/android.yml`, disparado em push e pull request:
-  1. JDK 17 (Temurin);
+  1. JDK 21 (Temurin);
   2. cache do Gradle;
   3. `./gradlew testDebugUnitTest assembleDebug`;
   4. publica `app-debug.apk` como artefato `lembretes-apk`.
