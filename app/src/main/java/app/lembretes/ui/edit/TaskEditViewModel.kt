@@ -1,5 +1,6 @@
 package app.lembretes.ui.edit
 
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.lembretes.data.Task
@@ -28,8 +29,11 @@ class TaskEditViewModel(
     private val repository: TaskRepository,
     private val clock: Clock,
     private val taskId: Long,
+    private val savedState: SavedStateHandle,
 ) : ViewModel() {
-    private val _state = MutableStateFlow(TaskEditState())
+    private val _state = MutableStateFlow(
+        TaskEditState(loading = taskId != Routes.NEW_TASK_ID, isNew = taskId == Routes.NEW_TASK_ID),
+    )
     val state: StateFlow<TaskEditState> = _state.asStateFlow()
 
     private var original: Task? = null
@@ -38,19 +42,25 @@ class TaskEditViewModel(
     init {
         viewModelScope.launch {
             if (taskId == Routes.NEW_TASK_ID) {
-                _state.value = TaskEditState(loading = false, isNew = true)
+                _state.value = TaskEditState(
+                    loading = false,
+                    isNew = true,
+                    title = savedState[KEY_TITLE] ?: "",
+                    notes = savedState[KEY_NOTES] ?: "",
+                    dueAt = if (savedState.contains(KEY_DUE_AT)) savedState.get<Long?>(KEY_DUE_AT) else null,
+                )
             } else {
                 val task = repository.get(taskId)
                 original = task
                 _state.value = if (task == null) {
-                    TaskEditState(loading = false, finished = true)
+                    TaskEditState(loading = false, isNew = false, finished = true)
                 } else {
                     TaskEditState(
                         loading = false,
                         isNew = false,
-                        title = task.title,
-                        notes = task.notes,
-                        dueAt = task.dueAt,
+                        title = savedState[KEY_TITLE] ?: task.title,
+                        notes = savedState[KEY_NOTES] ?: task.notes,
+                        dueAt = if (savedState.contains(KEY_DUE_AT)) savedState.get<Long?>(KEY_DUE_AT) else task.dueAt,
                     )
                 }
             }
@@ -59,11 +69,21 @@ class TaskEditViewModel(
 
     fun now(): Long = clock.millis()
 
-    fun onTitleChange(title: String) = _state.update { it.copy(title = title) }
+    fun onTitleChange(title: String) {
+        val clean = title.replace('\n', ' ')
+        savedState[KEY_TITLE] = clean
+        _state.update { it.copy(title = clean) }
+    }
 
-    fun onNotesChange(notes: String) = _state.update { it.copy(notes = notes) }
+    fun onNotesChange(notes: String) {
+        savedState[KEY_NOTES] = notes
+        _state.update { it.copy(notes = notes) }
+    }
 
-    fun onDueAtChange(dueAt: Long?) = _state.update { it.copy(dueAt = dueAt) }
+    fun onDueAtChange(dueAt: Long?) {
+        savedState[KEY_DUE_AT] = dueAt
+        _state.update { it.copy(dueAt = dueAt) }
+    }
 
     fun save() {
         val current = _state.value
@@ -84,5 +104,11 @@ class TaskEditViewModel(
             repository.delete(id)
             _state.update { it.copy(finished = true) }
         }
+    }
+
+    private companion object {
+        const val KEY_TITLE = "title"
+        const val KEY_NOTES = "notes"
+        const val KEY_DUE_AT = "dueAt"
     }
 }
