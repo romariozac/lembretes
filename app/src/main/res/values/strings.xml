@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Lembretes</string>
+    <string name="new_task">Nova tarefa</string>
+    <string name="edit_task">Editar tarefa</string>
+    <string name="empty_list">Nenhuma tarefa. Toque em + para criar.</string>
+    <string name="completed_header">Concluídas (%1$d)</string>
+    <string name="title_label">Título</string>
+    <string name="notes_label">Nota</string>
+    <string name="reminder_label">Lembrete</string>
+    <string name="no_reminder">Sem lembrete</string>
+    <string name="remove_reminder">Remover lembrete</string>
+    <string name="reminder_in_past">Esse horário já passou; não haverá notificação.</string>
+    <string name="save">Salvar</string>
+    <string name="delete">Excluir</string>
+    <string name="delete_confirm_title">Excluir tarefa?</string>
+    <string name="delete_confirm_text">Essa ação não pode ser desfeita.</string>
+    <string name="cancel">Cancelar</string>
+    <string name="next">Próximo</string>
+    <string name="ok">OK</string>
+    <string name="back">Voltar</string>
+    <string name="banner_notifications">As notificações estão desativadas</string>
+    <string name="banner_notifications_action">Ativar</string>
+    <string name="banner_exact">Os lembretes podem atrasar alguns minutos</string>
+    <string name="banner_exact_action">Permitir</string>
+    <string name="channel_name">Lembretes</string>
+    <string name="action_complete">Concluir</string>
+    <string name="widget_name">Tarefas</string>
+    <string name="widget_title">Tarefas</string>
+    <string name="widget_description">Suas tarefas pendentes na tela inicial</string>
+    <string name="widget_empty">Nada pendente 🎉</string>
+    <plurals name="widget_header">
+        <item quantity="one">Tarefas (%d pendente)</item>
+        <item quantity="other">Tarefas (%d pendentes)</item>
+    </plurals>
+</resources>
