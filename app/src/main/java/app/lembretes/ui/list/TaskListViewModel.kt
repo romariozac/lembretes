@@ -30,7 +30,7 @@ class TaskListViewModel(
     private val ticker = flow {
         while (true) {
             emit(clock.millis())
-            delay(60_000 - clock.millis() % 60_000)
+            delay(60_000 - clock.millis() % 60_000 + 50)
         }
     }
 
