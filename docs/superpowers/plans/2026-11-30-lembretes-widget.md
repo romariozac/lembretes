@@ -959,6 +959,9 @@ interface TaskDao {
     @Query("SELECT * FROM tasks WHERE done = 1")
     fun observeCompleted(): Flow<List<Task>>
 
+    @Query("SELECT * FROM tasks")
+    fun observeAll(): Flow<List<Task>>
+
     @Query("SELECT * FROM tasks WHERE done = 0")
     suspend fun getPending(): List<Task>
 
@@ -1043,6 +1046,8 @@ class FakeTaskDao : TaskDao {
     override fun observePending(): Flow<List<Task>> = tasks.map { list -> list.filter { !it.done } }
 
     override fun observeCompleted(): Flow<List<Task>> = tasks.map { list -> list.filter { it.done } }
+
+    override fun observeAll(): Flow<List<Task>> = tasks
 
     override suspend fun getPending(): List<Task> = tasks.value.filter { !it.done }
 
@@ -1343,6 +1348,18 @@ class TaskRepositoryTest {
 
         assertEquals(listOf(second, first), repository.observeCompleted().first().map { it.id })
     }
+
+    @Test
+    fun `observar tudo traz pendentes e concluídas numa lista só`() = runTest {
+        val pending = repository.save(Task(title = "Pendente"))
+        val done = repository.save(Task(title = "Feita"))
+        repository.complete(done)
+
+        val all = repository.observeAll().first()
+
+        assertEquals(setOf(pending, done), all.map { it.id }.toSet())
+        assertEquals(listOf(done), all.filter { it.done }.map { it.id })
+    }
 }
 ```
 
@@ -1386,6 +1403,9 @@ class TaskRepository(
     fun observePending(): Flow<List<Task>> = dao.observePending().map { sortPending(it) }
 
     fun observeCompleted(): Flow<List<Task>> = dao.observeCompleted().map { sortCompleted(it) }
+
+    /** Todas as tarefas numa leitura só (a lista do app separa pendentes e concluídas a partir dela). */
+    fun observeAll(): Flow<List<Task>> = dao.observeAll()
 
     suspend fun getPending(): List<Task> = sortPending(dao.getPending())
 
@@ -1497,7 +1517,7 @@ class TaskRepository(
 - [ ] **Step 6: Rodar e ver passar**
 
 Run: `./gradlew :app:testDebugUnitTest --tests "app.lembretes.data.TaskRepositoryTest"`
-Expected: `BUILD SUCCESSFUL` (20 testes).
+Expected: `BUILD SUCCESSFUL` (21 testes).
 
 - [ ] **Step 7: Conferir que o Room compila (KSP valida as consultas)**
 
@@ -2849,6 +2869,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import app.lembretes.data.Task
 import app.lembretes.data.TaskRepository
+import app.lembretes.util.sortCompleted
+import app.lembretes.util.sortPending
 import java.time.Clock
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharingStarted
@@ -2873,13 +2895,18 @@ class TaskListViewModel(
     private val ticker = flow {
         while (true) {
             emit(clock.millis())
-            delay(60_000)
+            delay(60_000 - clock.millis() % 60_000)
         }
     }
 
     val state: StateFlow<TaskListState> =
-        combine(repository.observePending(), repository.observeCompleted(), ticker) { pending, completed, now ->
-            TaskListState(loading = false, pending = pending, completed = completed, now = now)
+        combine(repository.observeAll(), ticker) { all, now ->
+            TaskListState(
+                loading = false,
+                pending = sortPending(all.filter { !it.done }),
+                completed = sortCompleted(all.filter { it.done }),
+                now = now,
+            )
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TaskListState(now = clock.millis()))
 
     fun setDone(task: Task, done: Boolean) {
@@ -2897,6 +2924,7 @@ class TaskListViewModel(
 package app.lembretes.ui.list
 
 import android.annotation.SuppressLint
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.provider.Settings
@@ -2931,6 +2959,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -2956,8 +2986,8 @@ fun TaskListScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    var notificationsEnabled by remember { mutableStateOf(true) }
-    var exactAlarmsAllowed by remember { mutableStateOf(true) }
+    var notificationsEnabled by remember { mutableStateOf(Notifications.areEnabled(context)) }
+    var exactAlarmsAllowed by remember { mutableStateOf(canScheduleExactAlarms(context)) }
     // Relê as permissões ao voltar para o app (o usuário pode tê-las mudado nas configurações).
     LifecycleResumeEffect(Unit) {
         notificationsEnabled = Notifications.areEnabled(context)
@@ -2992,7 +3022,7 @@ fun TaskListScreen(
                     )
                 }
             }
-            items(state.pending, key = { it.id }) { task ->
+            items(state.pending, key = { "p${it.id}" }) { task ->
                 TaskItem(
                     task = task,
                     now = state.now,
@@ -3012,7 +3042,7 @@ fun TaskListScreen(
                     }
                 }
                 if (showCompleted) {
-                    items(state.completed, key = { it.id }) { task ->
+                    items(state.completed, key = { "c${it.id}" }) { task ->
                         TaskItem(
                             task = task,
                             now = state.now,
@@ -3042,7 +3072,11 @@ private fun TaskItem(
             .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Checkbox(checked = task.done, onCheckedChange = onToggle)
+        Checkbox(
+            checked = task.done,
+            onCheckedChange = onToggle,
+            modifier = Modifier.semantics { contentDescription = task.title },
+        )
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = task.title,
@@ -3093,10 +3127,21 @@ private fun PermissionBanner(banner: Banner) {
                 color = MaterialTheme.colorScheme.onErrorContainer,
                 modifier = Modifier.weight(1f),
             )
-            TextButton(onClick = { context.startActivity(settingsIntent(context, banner)) }) {
+            TextButton(onClick = { openSettings(context, banner) }) {
                 Text(stringResource(action))
             }
         }
+    }
+}
+
+/** Abre a tela de configuração do aviso; se ela não existir no aparelho, abre os detalhes do app. */
+private fun openSettings(context: Context, banner: Banner) {
+    try {
+        context.startActivity(settingsIntent(context, banner))
+    } catch (_: ActivityNotFoundException) {
+        context.startActivity(
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri()),
+        )
     }
 }
 
@@ -3154,8 +3199,15 @@ fun LembretesNavHost(container: AppContainer, requestedRoute: MutableStateFlow<S
             )
             TaskListScreen(
                 viewModel = viewModel,
-                onOpenTask = { navController.navigate(Routes.edit(it)) },
-                onNewTask = { navController.navigate(Routes.edit(Routes.NEW_TASK_ID)) },
+                // Só navega a partir da lista: um segundo toque durante a transição é ignorado.
+                onOpenTask = {
+                    if (navController.currentDestination?.route == Routes.LIST) navController.navigate(Routes.edit(it))
+                },
+                onNewTask = {
+                    if (navController.currentDestination?.route == Routes.LIST) {
+                        navController.navigate(Routes.edit(Routes.NEW_TASK_ID))
+                    }
+                },
             )
         }
         composable(
@@ -3194,7 +3246,6 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.lifecycle.lifecycleScope
 import app.lembretes.AppIntents
 import app.lembretes.LembretesApp
 import app.lembretes.ui.theme.LembretesTheme
@@ -3208,9 +3259,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val container = (application as LembretesApp).container
-        if (savedInstanceState == null) handleIntent(intent)
+        // Aberto pelo Recentes, o intent é o antigo (widget/notificação): não repete a navegação.
+        val fromHistory = (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+        if (savedInstanceState == null && !fromHistory) handleIntent(intent)
         // Rede de segurança: garante os alarmes agendados sempre que o app abre.
-        lifecycleScope.launch { container.repository.rescheduleAll() }
+        if (savedInstanceState == null) container.appScope.launch { container.repository.rescheduleAll() }
         setContent {
             LembretesTheme {
                 LembretesNavHost(container = container, requestedRoute = requestedRoute)
@@ -3358,7 +3411,7 @@ Em `docs/superpowers/specs/2026-11-30-lembretes-widget-design.md`:
 - [ ] **Step 4: Rodar tudo de novo**
 
 Run: `./gradlew clean testDebugUnitTest assembleDebug`
-Expected: `BUILD SUCCESSFUL`, com 53 testes passando.
+Expected: `BUILD SUCCESSFUL`, com 54 testes passando.
 
 - [ ] **Step 5: Commit**
 
