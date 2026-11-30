@@ -2965,6 +2965,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
@@ -3009,7 +3010,9 @@ fun LembretesNavHost(container: AppContainer, requestedRoute: MutableStateFlow<S
             val taskId = entry.arguments?.getLong(Routes.ARG_TASK_ID) ?: Routes.NEW_TASK_ID
             val viewModel: TaskEditViewModel = viewModel(
                 factory = viewModelFactory {
-                    initializer { TaskEditViewModel(container.repository, container.clock, taskId) }
+                    initializer {
+                        TaskEditViewModel(container.repository, container.clock, taskId, createSavedStateHandle())
+                    }
                 },
             )
             // Volta para a lista; se ela já estiver no topo, não faz nada (evita esvaziar a pilha).
