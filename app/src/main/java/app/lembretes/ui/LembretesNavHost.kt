@@ -38,8 +38,15 @@ fun LembretesNavHost(container: AppContainer, requestedRoute: MutableStateFlow<S
             )
             TaskListScreen(
                 viewModel = viewModel,
-                onOpenTask = { navController.navigate(Routes.edit(it)) },
-                onNewTask = { navController.navigate(Routes.edit(Routes.NEW_TASK_ID)) },
+                // Só navega a partir da lista: um segundo toque durante a transição é ignorado.
+                onOpenTask = {
+                    if (navController.currentDestination?.route == Routes.LIST) navController.navigate(Routes.edit(it))
+                },
+                onNewTask = {
+                    if (navController.currentDestination?.route == Routes.LIST) {
+                        navController.navigate(Routes.edit(Routes.NEW_TASK_ID))
+                    }
+                },
             )
         }
         composable(

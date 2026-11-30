@@ -1,6 +1,7 @@
 package app.lembretes.ui.list
 
 import android.annotation.SuppressLint
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.provider.Settings
@@ -35,6 +36,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -60,8 +63,8 @@ fun TaskListScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    var notificationsEnabled by remember { mutableStateOf(true) }
-    var exactAlarmsAllowed by remember { mutableStateOf(true) }
+    var notificationsEnabled by remember { mutableStateOf(Notifications.areEnabled(context)) }
+    var exactAlarmsAllowed by remember { mutableStateOf(canScheduleExactAlarms(context)) }
     // Relê as permissões ao voltar para o app (o usuário pode tê-las mudado nas configurações).
     LifecycleResumeEffect(Unit) {
         notificationsEnabled = Notifications.areEnabled(context)
@@ -96,7 +99,7 @@ fun TaskListScreen(
                     )
                 }
             }
-            items(state.pending, key = { it.id }) { task ->
+            items(state.pending, key = { "p${it.id}" }) { task ->
                 TaskItem(
                     task = task,
                     now = state.now,
@@ -116,7 +119,7 @@ fun TaskListScreen(
                     }
                 }
                 if (showCompleted) {
-                    items(state.completed, key = { it.id }) { task ->
+                    items(state.completed, key = { "c${it.id}" }) { task ->
                         TaskItem(
                             task = task,
                             now = state.now,
@@ -146,7 +149,11 @@ private fun TaskItem(
             .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Checkbox(checked = task.done, onCheckedChange = onToggle)
+        Checkbox(
+            checked = task.done,
+            onCheckedChange = onToggle,
+            modifier = Modifier.semantics { contentDescription = task.title },
+        )
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = task.title,
@@ -197,10 +204,21 @@ private fun PermissionBanner(banner: Banner) {
                 color = MaterialTheme.colorScheme.onErrorContainer,
                 modifier = Modifier.weight(1f),
             )
-            TextButton(onClick = { context.startActivity(settingsIntent(context, banner)) }) {
+            TextButton(onClick = { openSettings(context, banner) }) {
                 Text(stringResource(action))
             }
         }
+    }
+}
+
+/** Abre a tela de configuração do aviso; se ela não existir no aparelho, abre os detalhes do app. */
+private fun openSettings(context: Context, banner: Banner) {
+    try {
+        context.startActivity(settingsIntent(context, banner))
+    } catch (_: ActivityNotFoundException) {
+        context.startActivity(
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri()),
+        )
     }
 }
 

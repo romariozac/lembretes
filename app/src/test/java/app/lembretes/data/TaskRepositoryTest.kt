@@ -247,4 +247,16 @@ class TaskRepositoryTest {
 
         assertEquals(listOf(second, first), repository.observeCompleted().first().map { it.id })
     }
+
+    @Test
+    fun `observar tudo traz pendentes e concluídas numa lista só`() = runTest {
+        val pending = repository.save(Task(title = "Pendente"))
+        val done = repository.save(Task(title = "Feita"))
+        repository.complete(done)
+
+        val all = repository.observeAll().first()
+
+        assertEquals(setOf(pending, done), all.map { it.id }.toSet())
+        assertEquals(listOf(done), all.filter { it.done }.map { it.id })
+    }
 }

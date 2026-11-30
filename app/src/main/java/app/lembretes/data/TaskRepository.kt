@@ -30,6 +30,9 @@ class TaskRepository(
 
     fun observeCompleted(): Flow<List<Task>> = dao.observeCompleted().map { sortCompleted(it) }
 
+    /** Todas as tarefas numa leitura só (a lista do app separa pendentes e concluídas a partir dela). */
+    fun observeAll(): Flow<List<Task>> = dao.observeAll()
+
     suspend fun getPending(): List<Task> = sortPending(dao.getPending())
 
     suspend fun get(id: Long): Task? = dao.get(id)

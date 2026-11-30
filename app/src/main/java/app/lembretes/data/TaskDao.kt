@@ -15,6 +15,9 @@ interface TaskDao {
     @Query("SELECT * FROM tasks WHERE done = 1")
     fun observeCompleted(): Flow<List<Task>>
 
+    @Query("SELECT * FROM tasks")
+    fun observeAll(): Flow<List<Task>>
+
     @Query("SELECT * FROM tasks WHERE done = 0")
     suspend fun getPending(): List<Task>
 

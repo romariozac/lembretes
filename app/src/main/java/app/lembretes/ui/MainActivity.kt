@@ -5,7 +5,6 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.lifecycle.lifecycleScope
 import app.lembretes.AppIntents
 import app.lembretes.LembretesApp
 import app.lembretes.ui.theme.LembretesTheme
@@ -19,9 +18,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val container = (application as LembretesApp).container
-        if (savedInstanceState == null) handleIntent(intent)
+        // Aberto pelo Recentes, o intent é o antigo (widget/notificação): não repete a navegação.
+        val fromHistory = (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+        if (savedInstanceState == null && !fromHistory) handleIntent(intent)
         // Rede de segurança: garante os alarmes agendados sempre que o app abre.
-        lifecycleScope.launch { container.repository.rescheduleAll() }
+        if (savedInstanceState == null) container.appScope.launch { container.repository.rescheduleAll() }
         setContent {
             LembretesTheme {
                 LembretesNavHost(container = container, requestedRoute = requestedRoute)

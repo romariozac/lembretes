@@ -15,6 +15,8 @@ class FakeTaskDao : TaskDao {
 
     override fun observeCompleted(): Flow<List<Task>> = tasks.map { list -> list.filter { it.done } }
 
+    override fun observeAll(): Flow<List<Task>> = tasks
+
     override suspend fun getPending(): List<Task> = tasks.value.filter { !it.done }
 
     override suspend fun get(id: Long): Task? = tasks.value.firstOrNull { it.id == id }
