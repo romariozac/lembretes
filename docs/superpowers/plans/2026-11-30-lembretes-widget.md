@@ -10,6 +10,8 @@
 
 **Especificação:** `docs/superpowers/specs/2026-11-30-lembretes-widget-design.md`
 
+**Nota:** este plano foi atualizado durante a execução com as correções pedidas nas revisões de cada task; o código abaixo é o que está no repositório.
+
 ---
 
 ## Pré-requisitos (verificados neste ambiente)
@@ -176,7 +178,6 @@ androidx-room-runtime = { group = "androidx.room", name = "room-runtime", versio
 androidx-room-ktx = { group = "androidx.room", name = "room-ktx", version.ref = "room" }
 androidx-room-compiler = { group = "androidx.room", name = "room-compiler", version.ref = "room" }
 androidx-glance-appwidget = { group = "androidx.glance", name = "glance-appwidget", version.ref = "glance" }
-androidx-glance-material3 = { group = "androidx.glance", name = "glance-material3", version.ref = "glance" }
 androidx-work-runtime = { group = "androidx.work", name = "work-runtime", version.ref = "work" }
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }
 kotlinx-coroutines-test = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-test", version.ref = "coroutines" }
@@ -232,7 +233,6 @@ dependencies {
     implementation(libs.androidx.room.ktx)
     ksp(libs.androidx.room.compiler)
     implementation(libs.androidx.glance.appwidget)
-    implementation(libs.androidx.glance.material3)
     implementation(libs.androidx.work.runtime)
     implementation(libs.kotlinx.coroutines.android)
 
@@ -1277,7 +1277,10 @@ class TaskRepositoryTest {
         val id = repository.save(Task(title = "Remédio", dueAt = now))
         widget.updates = 0
 
-        assertEquals("Remédio", repository.onReminderFired(id)?.title)
+        val notified = mutableListOf<Task>()
+        repository.onReminderFired(id) { notified += it }
+
+        assertEquals(listOf("Remédio"), notified.map { it.title })
         assertEquals(1, widget.updates)
     }
 
@@ -1286,15 +1289,43 @@ class TaskRepositoryTest {
         val id = repository.save(Task(title = "Remédio", dueAt = now + 60_000))
         repository.complete(id)
 
-        assertNull(repository.onReminderFired(id))
-        assertNull(repository.onReminderFired(999))
+        val notified = mutableListOf<Task>()
+        repository.onReminderFired(id) { notified += it }
+        repository.onReminderFired(999) { notified += it }
+
+        assertTrue(notified.isEmpty())
     }
 
     @Test
     fun `alarme de lembrete mudado para mais tarde é ignorado`() = runTest {
         val id = repository.save(Task(title = "Remédio", dueAt = now + 60_000))
 
-        assertNull(repository.onReminderFired(id))
+        val notified = mutableListOf<Task>()
+        repository.onReminderFired(id) { notified += it }
+
+        assertTrue(notified.isEmpty())
+    }
+
+    @Test
+    fun `aviso sai antes da atualização do widget`() = runTest {
+        val events = mutableListOf<String>()
+        val recordingWidget = object : app.lembretes.widget.WidgetUpdater {
+            override suspend fun update() {
+                events += "widget"
+            }
+        }
+        val repo = TaskRepository(
+            dao = dao,
+            scheduler = scheduler,
+            widgetUpdater = recordingWidget,
+            clock = Clock.fixed(Instant.ofEpochMilli(now), ZoneOffset.UTC),
+        )
+        val id = repo.save(Task(title = "Remédio", dueAt = now))
+        events.clear()
+
+        repo.onReminderFired(id) { events += "notify" }
+
+        assertEquals(listOf("notify", "widget"), events)
     }
 
     @Test
@@ -1433,7 +1464,6 @@ class TaskRepository(
             syncAlarm(saved)
             saved.id
         }
-        widgetUpdater.update()
         return id
     }
 
@@ -1447,7 +1477,6 @@ class TaskRepository(
             scheduler.cancel(id)
             scheduler.dismissNotification(id)
         }
-        widgetUpdater.update()
     }
 
     suspend fun reopen(id: Long) {
@@ -1459,7 +1488,6 @@ class TaskRepository(
                 syncAlarm(reopened)
             }
         }
-        widgetUpdater.update()
     }
 
     suspend fun delete(id: Long) {
@@ -1468,7 +1496,6 @@ class TaskRepository(
             scheduler.cancel(id)
             scheduler.dismissNotification(id)
         }
-        widgetUpdater.update()
     }
 
     /**
@@ -1484,17 +1511,17 @@ class TaskRepository(
                 if (dueAt != null && shouldSchedule(task, now)) scheduler.schedule(task.id, dueAt)
             }
         }
-        widgetUpdater.update()
     }
 
     /**
-     * Chamado quando o alarme dispara. Devolve a tarefa a notificar, ou null se não há o que avisar:
-     * tarefa excluída, concluída, sem lembrete ou com o lembrete mudado para mais tarde.
+     * Chamado quando o alarme dispara. Se a tarefa ainda merece aviso (pendente, com lembrete vencido),
+     * chama [notify] com ela; depois atualiza o widget. Tarefa excluída, concluída, sem lembrete ou
+     * com o lembrete mudado para mais tarde não gera aviso.
      */
-    suspend fun onReminderFired(id: Long): Task? {
-        val task = dao.get(id)?.takeIf { !it.done && it.dueAt != null && it.dueAt <= now() }
-        widgetUpdater.update()
-        return task
+    suspend fun onReminderFired(id: Long, notify: (Task) -> Unit) {
+        mutate {
+            dao.get(id)?.takeIf { !it.done && it.dueAt != null && it.dueAt <= now() }?.let(notify)
+        }
     }
 
     private fun syncAlarm(task: Task) {
@@ -1508,16 +1535,23 @@ class TaskRepository(
 
     private fun now(): Long = clock.millis()
 
-    /** Alterações rodam uma por vez e vão até o fim mesmo se quem pediu for cancelado (ex.: tela fechada). */
+    /**
+     * Alterações rodam uma por vez e vão até o fim, atualização do widget incluída, mesmo se quem
+     * pediu for cancelado (ex.: tela fechada). O widget é atualizado fora do mutex.
+     */
     private suspend fun <T> mutate(block: suspend () -> T): T =
-        withContext(NonCancellable) { mutex.withLock { block() } }
+        withContext(NonCancellable) {
+            val result = mutex.withLock { block() }
+            widgetUpdater.update()
+            result
+        }
 }
 ```
 
 - [ ] **Step 6: Rodar e ver passar**
 
 Run: `./gradlew :app:testDebugUnitTest --tests "app.lembretes.data.TaskRepositoryTest"`
-Expected: `BUILD SUCCESSFUL` (21 testes).
+Expected: `BUILD SUCCESSFUL` (22 testes).
 
 - [ ] **Step 7: Conferir que o Room compila (KSP valida as consultas)**
 
@@ -1550,6 +1584,7 @@ Liga as peças: `LembretesApp` cria o `AppContainer`, os alarmes viram notifica�
 - Create: `app/src/main/java/app/lembretes/widget/TasksWidget.kt`
 - Create: `app/src/main/java/app/lembretes/widget/TasksWidgetReceiver.kt`
 - Create: `app/src/main/res/xml/tasks_widget_info.xml`
+- Create: `app/src/main/res/values/themes.xml`, `app/src/main/res/values-night/themes.xml`
 - Modify: `app/src/main/AndroidManifest.xml` (substituir o arquivo inteiro)
 
 - [ ] **Step 1: Intents que abrem o app**
@@ -1739,7 +1774,7 @@ class ReminderReceiver : BroadcastReceiver() {
         val container = (context.applicationContext as LembretesApp).container
         launchAsync(container.appScope) {
             when (intent.action) {
-                ACTION_REMIND -> container.repository.onReminderFired(taskId)?.let { Notifications.show(context, it) }
+                ACTION_REMIND -> container.repository.onReminderFired(taskId) { Notifications.show(context, it) }
                 ACTION_COMPLETE -> container.repository.complete(taskId)
             }
         }
@@ -1961,7 +1996,25 @@ class LembretesApp : Application() {
 }
 ```
 
-- [ ] **Step 6: Manifesto completo**
+- [ ] **Step 6: Tema da janela e manifesto completo**
+
+O tema da janela segue o modo escuro do sistema, para o app não piscar em branco ao abrir.
+
+**Arquivo:** `app/src/main/res/values/themes.xml`
+```xml
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Lembretes" parent="android:Theme.Material.Light.NoActionBar" />
+</resources>
+```
+
+**Arquivo:** `app/src/main/res/values-night/themes.xml`
+```xml
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Lembretes" parent="android:Theme.Material.NoActionBar" />
+</resources>
+```
 
 **Arquivo:** `app/src/main/AndroidManifest.xml`
 ```xml
@@ -1978,7 +2031,7 @@ class LembretesApp : Application() {
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
-        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        android:theme="@style/Theme.Lembretes">
 
         <activity
             android:name=".ui.MainActivity"
@@ -2486,8 +2539,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.rememberScrollState
@@ -2597,6 +2652,8 @@ fun TaskEditScreen(viewModel: TaskEditViewModel, onClose: () -> Unit) {
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
+                .consumeWindowInsets(padding)
+                .imePadding()
                 .padding(16.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -3433,7 +3490,7 @@ Em `docs/superpowers/specs/2026-11-30-lembretes-widget-design.md`:
 - [ ] **Step 4: Rodar tudo de novo**
 
 Run: `./gradlew clean testDebugUnitTest assembleDebug`
-Expected: `BUILD SUCCESSFUL`, com 54 testes passando.
+Expected: `BUILD SUCCESSFUL`, com 55 testes passando.
 
 - [ ] **Step 5: Commit**
 
