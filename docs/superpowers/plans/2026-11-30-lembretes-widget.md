@@ -298,6 +298,7 @@ dependencies {
     <string name="banner_exact_action">Permitir</string>
     <string name="channel_name">Lembretes</string>
     <string name="action_complete">Concluir</string>
+    <string name="widget_complete">Concluir %1$s</string>
     <string name="widget_name">Tarefas</string>
     <string name="widget_title">Tarefas</string>
     <string name="widget_description">Suas tarefas pendentes na tela inicial</string>
@@ -2028,16 +2029,26 @@ git commit -m "feat: alarmes, notificações, reagendamento e primeira versão d
 package app.lembretes.widget
 
 import android.content.Context
+import android.util.Log
 import androidx.glance.GlanceId
 import androidx.glance.action.ActionParameters
 import androidx.glance.appwidget.action.ActionCallback
 import app.lembretes.LembretesApp
+import kotlinx.coroutines.CancellationException
 
 /** Caixinha do widget: conclui a tarefa sem abrir o app. */
 class CompleteTaskAction : ActionCallback {
     override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
         val taskId = parameters[TaskIdKey] ?: return
-        (context.applicationContext as LembretesApp).container.repository.complete(taskId)
+        try {
+            (context.applicationContext as LembretesApp).container.repository.complete(taskId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Redesenha o widget para a caixinha voltar a ficar desmarcada.
+            Log.e("Lembretes", "Falha ao concluir pelo widget", e)
+            TasksWidget().update(context, glanceId)
+        }
     }
 
     companion object {
@@ -2056,6 +2067,7 @@ import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -2087,6 +2099,8 @@ import androidx.glance.layout.fillMaxWidth
 import androidx.glance.layout.height
 import androidx.glance.layout.padding
 import androidx.glance.layout.size
+import androidx.glance.semantics.contentDescription
+import androidx.glance.semantics.semantics
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
@@ -2097,10 +2111,11 @@ import app.lembretes.data.Task
 import app.lembretes.util.formatDue
 import app.lembretes.util.isOverdue
 import java.time.ZoneId
+import kotlinx.coroutines.delay
 
 /**
  * Widget "Tarefas": cabeçalho com "+", lista rolável das pendentes com caixinha para concluir.
- * A lista vem de um Flow do Room, então o widget se atualiza mesmo com a sessão do Glance aberta.
+ * A lista vem de um Flow do Room e o horário é relido a cada minuto, então o widget se atualiza mesmo com a sessão do Glance aberta.
  */
 class TasksWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
@@ -2109,8 +2124,16 @@ class TasksWidget : GlanceAppWidget() {
         provideContent {
             val pendingFlow = remember { repository.observePending() }
             val tasks by pendingFlow.collectAsState(initial)
+            // Relógio que vira a cada minuto cheio: com a sessão do Glance aberta, o lembrete que vence
+            // fica vermelho na hora (os lembretes são sempre em minutos cheios).
+            val now by produceState(System.currentTimeMillis()) {
+                while (true) {
+                    delay(60_000 - System.currentTimeMillis() % 60_000 + 50)
+                    value = System.currentTimeMillis()
+                }
+            }
             GlanceTheme {
-                TasksWidgetContent(tasks = tasks, now = System.currentTimeMillis(), zone = ZoneId.systemDefault())
+                TasksWidgetContent(tasks = tasks, now = now, zone = ZoneId.systemDefault())
             }
         }
     }
@@ -2155,6 +2178,7 @@ private fun Header(pendingCount: Int) {
     Row(modifier = GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(
             text = title,
+            maxLines = 1,
             modifier = GlanceModifier.defaultWeight(),
             style = TextStyle(
                 color = GlanceTheme.colors.onSurface,
@@ -2177,11 +2201,14 @@ private fun Header(pendingCount: Int) {
 private fun TaskRow(task: Task, now: Long, zone: ZoneId) {
     val context = LocalContext.current
     Row(
-        modifier = GlanceModifier.fillMaxWidth().padding(vertical = 2.dp),
+        modifier = GlanceModifier.fillMaxWidth().padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         CheckBox(
             checked = false,
+            modifier = GlanceModifier.semantics {
+                contentDescription = context.getString(R.string.widget_complete, task.title)
+            },
             onCheckedChange = actionRunCallback<CompleteTaskAction>(
                 actionParametersOf(CompleteTaskAction.TaskIdKey to task.id),
             ),
@@ -2200,6 +2227,7 @@ private fun TaskRow(task: Task, now: Long, zone: ZoneId) {
             if (dueAt != null) {
                 Text(
                     text = formatDue(dueAt, now, zone),
+                    maxLines = 1,
                     style = TextStyle(
                         color = if (isOverdue(task, now)) GlanceTheme.colors.error else GlanceTheme.colors.onSurfaceVariant,
                         fontSize = 12.sp,
