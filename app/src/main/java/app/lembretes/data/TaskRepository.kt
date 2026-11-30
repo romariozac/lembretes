@@ -112,6 +112,7 @@ class TaskRepository(
      * Chamado quando o alarme dispara. Se a tarefa ainda merece aviso (pendente, com lembrete vencido),
      * chama [notify] com ela; depois atualiza o widget. Tarefa excluída, concluída, sem lembrete ou
      * com o lembrete mudado para mais tarde não gera aviso.
+     * [notify] roda com o mutex travado: ele não pode chamar o repositório (o mutex não é reentrante).
      */
     suspend fun onReminderFired(id: Long, notify: (Task) -> Unit) {
         mutate {
