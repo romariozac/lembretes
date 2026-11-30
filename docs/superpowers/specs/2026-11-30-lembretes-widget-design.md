@@ -100,10 +100,18 @@ Operações:
 | Operação | Efeito no alarme | Efeito na notificação já exibida |
 |---|---|---|
 | `save(task)` (criar ou editar) | Agenda se pendente e `dueAt` no futuro; senão cancela | Cancela, se houver |
-| `complete(id)` | Cancela | Cancela |
+| `complete(id)` | Cancela (mesmo se já estava concluída) | Cancela (mesmo se já estava concluída) |
 | `reopen(id)` | Agenda se `dueAt` no futuro | Nenhum |
 | `delete(id)` | Cancela | Cancela |
-| `rescheduleAll()` | Reagenda todas as pendentes com `dueAt` no futuro | Nenhum |
+| `rescheduleAll()` | Reagenda todas as pendentes com `dueAt` no futuro; não cancela nenhum (o alarme aproximado de um lembrete recém-vencido pode estar a caminho) | Nenhum |
+
+Regras de todas as operações:
+
+- Ao atualizar uma tarefa existente, `save` só usa título, nota e lembrete do
+  argumento; concluída e datas vêm do banco. Se a tarefa foi excluída nesse
+  meio-tempo, nada é gravado.
+- As alterações rodam uma por vez (mutex) e vão até o fim mesmo se a tela que
+  pediu for fechada no meio.
 
 Leitura: `observePending(): Flow<List<Task>>`,
 `observeCompleted(): Flow<List<Task>>`, `get(id): Task?` e
@@ -125,7 +133,8 @@ Leitura: `observePending(): Flow<List<Task>>`,
 
 Ao receber o alarme com o `id` da tarefa:
 
-1. Busca a tarefa no banco. Se ela não existir mais ou já estiver concluída,
+1. Busca a tarefa no banco. Se ela não existir mais, já estiver concluída ou
+   tiver o lembrete removido ou mudado para mais tarde,
    não faz nada (cobre a corrida entre concluir e o alarme disparar).
 2. Mostra a notificação (seção 7).
 3. Atualiza o widget, para que a tarefa passe a aparecer como atrasada.
@@ -262,6 +271,9 @@ apps de despertador e calendário.
 | Tarefa reaberta com lembrete no passado | Volta como atrasada, sem alarme |
 | Tarefa excluída | Alarme e notificação cancelados |
 | Alarme dispara para tarefa já concluída ou excluída | Ignorado |
+| Alarme dispara depois de o lembrete ser removido ou mudado para mais tarde | Ignorado |
+| Tela de edição aberta enquanto a tarefa é concluída pelo widget ou pela notificação | Salvar não reabre a tarefa: só título, nota e lembrete são gravados |
+| Tela de edição aberta enquanto a tarefa é excluída | Salvar não recria a tarefa |
 | Celular reiniciado, app atualizado, hora ou fuso alterado | `rescheduleAll()` |
 | Permissão de notificação negada | Tarefa salva normalmente; banner na lista |
 | Alarme exato negado | Alarme aproximado; banner na lista |

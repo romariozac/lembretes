@@ -1181,17 +1181,19 @@ class TaskRepositoryTest {
     }
 
     @Test
-    fun `concluir tarefa já concluída ou inexistente só atualiza o widget`() = runTest {
+    fun `concluir de novo ou tarefa inexistente só fecha alarme e notificação`() = runTest {
         val id = repository.save(Task(title = "Feita"))
         repository.complete(id)
+        val completedAt = dao.get(id)!!.completedAt
         scheduler.calls.clear()
         widget.updates = 0
 
         repository.complete(id)
         repository.complete(999)
 
-        assertEquals(emptyList<String>(), scheduler.calls)
+        assertEquals(listOf("cancel $id", "dismiss $id", "cancel 999", "dismiss 999"), scheduler.calls)
         assertEquals(2, widget.updates)
+        assertEquals(completedAt, dao.get(id)!!.completedAt)
     }
 
     @Test
@@ -1246,7 +1248,7 @@ class TaskRepositoryTest {
     }
 
     @Test
-    fun `reagendar tudo agenda só pendentes com lembrete no futuro`() = runTest {
+    fun `reagendar tudo só agenda pendentes com lembrete no futuro e não cancela nada`() = runTest {
         val future = repository.save(Task(title = "Futura", dueAt = now + 60_000))
         val past = repository.save(Task(title = "Passada", dueAt = now - 60_000))
         val noReminder = repository.save(Task(title = "Sem hora"))
@@ -1257,16 +1259,13 @@ class TaskRepositoryTest {
 
         repository.rescheduleAll()
 
-        assertEquals(
-            setOf("schedule $future at ${now + 60_000}", "cancel $past", "cancel $noReminder"),
-            scheduler.calls.toSet(),
-        )
+        assertEquals(listOf("schedule $future at ${now + 60_000}"), scheduler.calls)
         assertEquals(1, widget.updates)
     }
 
     @Test
     fun `alarme de tarefa pendente devolve a tarefa para notificar`() = runTest {
-        val id = repository.save(Task(title = "Remédio", dueAt = now + 60_000))
+        val id = repository.save(Task(title = "Remédio", dueAt = now))
         widget.updates = 0
 
         assertEquals("Remédio", repository.onReminderFired(id)?.title)
@@ -1280,6 +1279,44 @@ class TaskRepositoryTest {
 
         assertNull(repository.onReminderFired(id))
         assertNull(repository.onReminderFired(999))
+    }
+
+    @Test
+    fun `alarme de lembrete mudado para mais tarde é ignorado`() = runTest {
+        val id = repository.save(Task(title = "Remédio", dueAt = now + 60_000))
+
+        assertNull(repository.onReminderFired(id))
+    }
+
+    @Test
+    fun `salvar cópia antiga de tarefa concluída não a reabre`() = runTest {
+        val id = repository.save(Task(title = "Reunião", dueAt = now + 60_000))
+        val stale = dao.get(id)!!
+        repository.complete(id)
+        scheduler.calls.clear()
+
+        repository.save(stale.copy(title = "Reunião editada"))
+
+        val task = dao.get(id)!!
+        assertTrue(task.done)
+        assertEquals(now, task.completedAt)
+        assertEquals("Reunião editada", task.title)
+        assertEquals(listOf("dismiss $id", "cancel $id"), scheduler.calls)
+    }
+
+    @Test
+    fun `salvar tarefa já excluída não recria nem agenda`() = runTest {
+        val id = repository.save(Task(title = "Lixo", dueAt = now + 60_000))
+        val stale = dao.get(id)!!
+        repository.delete(id)
+        scheduler.calls.clear()
+        widget.updates = 0
+
+        assertEquals(id, repository.save(stale.copy(title = "Editada")))
+
+        assertNull(dao.get(id))
+        assertEquals(emptyList<String>(), scheduler.calls)
+        assertEquals(1, widget.updates)
     }
 
     @Test
@@ -1322,8 +1359,12 @@ import app.lembretes.util.sortCompleted
 import app.lembretes.util.sortPending
 import app.lembretes.widget.WidgetUpdater
 import java.time.Clock
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * Ponto único de alteração de tarefas (app, widget e notificação passam por aqui).
@@ -1335,6 +1376,9 @@ class TaskRepository(
     private val widgetUpdater: WidgetUpdater,
     private val clock: Clock,
 ) {
+    /** Serializa as alterações: leitura, gravação e alarme de uma operação não se misturam com os de outra. */
+    private val mutex = Mutex()
+
     fun observePending(): Flow<List<Task>> = dao.observePending().map { sortPending(it) }
 
     fun observeCompleted(): Flow<List<Task>> = dao.observeCompleted().map { sortCompleted(it) }
@@ -1343,27 +1387,39 @@ class TaskRepository(
 
     suspend fun get(id: Long): Task? = dao.get(id)
 
-    /** Cria (id == 0) ou atualiza a tarefa e devolve o id dela. */
+    /**
+     * Cria (id == 0) ou atualiza a tarefa e devolve o id dela.
+     * Ao atualizar, só título, nota e lembrete vêm de [task]; o resto é lido do banco, para uma tela
+     * aberta há tempo não desfazer uma conclusão feita pelo widget ou pela notificação.
+     * Se a tarefa foi excluída nesse meio-tempo, nada é gravado.
+     */
     suspend fun save(task: Task): Long {
-        val clean = task.copy(title = task.title.trim(), notes = task.notes.trim())
-        require(clean.title.isNotEmpty()) { "O título não pode ficar vazio" }
-        val saved = if (clean.id == 0L) {
-            val created = clean.copy(createdAt = now())
-            created.copy(id = dao.insert(created))
-        } else {
-            dao.update(clean)
-            clean
+        val title = task.title.trim()
+        require(title.isNotEmpty()) { "O título não pode ficar vazio" }
+        val notes = task.notes.trim()
+        val id = mutate {
+            val saved = if (task.id == 0L) {
+                val created = task.copy(title = title, notes = notes, createdAt = now())
+                created.copy(id = dao.insert(created))
+            } else {
+                val current = dao.get(task.id) ?: return@mutate task.id
+                current.copy(title = title, notes = notes, dueAt = task.dueAt).also { dao.update(it) }
+            }
+            scheduler.dismissNotification(saved.id)
+            syncAlarm(saved)
+            saved.id
         }
-        scheduler.dismissNotification(saved.id)
-        syncAlarm(saved)
         widgetUpdater.update()
-        return saved.id
+        return id
     }
 
     suspend fun complete(id: Long) {
-        val task = dao.get(id)
-        if (task != null && !task.done) {
-            dao.update(task.copy(done = true, completedAt = now()))
+        mutate {
+            val task = dao.get(id)
+            if (task != null && !task.done) {
+                dao.update(task.copy(done = true, completedAt = now()))
+            }
+            // Mesmo se já estava concluída: fecha alarme ou notificação que tenham sobrado.
             scheduler.cancel(id)
             scheduler.dismissNotification(id)
         }
@@ -1371,31 +1427,48 @@ class TaskRepository(
     }
 
     suspend fun reopen(id: Long) {
-        val task = dao.get(id)
-        if (task != null && task.done) {
-            val reopened = task.copy(done = false, completedAt = null)
-            dao.update(reopened)
-            syncAlarm(reopened)
+        mutate {
+            val task = dao.get(id)
+            if (task != null && task.done) {
+                val reopened = task.copy(done = false, completedAt = null)
+                dao.update(reopened)
+                syncAlarm(reopened)
+            }
         }
         widgetUpdater.update()
     }
 
     suspend fun delete(id: Long) {
-        dao.delete(id)
-        scheduler.cancel(id)
-        scheduler.dismissNotification(id)
+        mutate {
+            dao.delete(id)
+            scheduler.cancel(id)
+            scheduler.dismissNotification(id)
+        }
         widgetUpdater.update()
     }
 
-    /** Reagenda os alarmes de todas as pendentes (após reinício, atualização, mudança de hora). */
+    /**
+     * Agenda de novo os alarmes das pendentes com lembrete no futuro (após reinício, atualização,
+     * mudança de hora). Não cancela nada: o alarme aproximado de um lembrete que acabou de vencer
+     * ainda pode estar a caminho.
+     */
     suspend fun rescheduleAll() {
-        dao.getPending().forEach { syncAlarm(it) }
+        mutate {
+            val now = now()
+            dao.getPending().forEach { task ->
+                val dueAt = task.dueAt
+                if (dueAt != null && shouldSchedule(task, now)) scheduler.schedule(task.id, dueAt)
+            }
+        }
         widgetUpdater.update()
     }
 
-    /** Chamado quando o alarme dispara. Devolve a tarefa a notificar, ou null se não há mais o que avisar. */
+    /**
+     * Chamado quando o alarme dispara. Devolve a tarefa a notificar, ou null se não há o que avisar:
+     * tarefa excluída, concluída, sem lembrete ou com o lembrete mudado para mais tarde.
+     */
     suspend fun onReminderFired(id: Long): Task? {
-        val task = dao.get(id)?.takeIf { !it.done }
+        val task = dao.get(id)?.takeIf { !it.done && it.dueAt != null && it.dueAt <= now() }
         widgetUpdater.update()
         return task
     }
@@ -1410,13 +1483,17 @@ class TaskRepository(
     }
 
     private fun now(): Long = clock.millis()
+
+    /** Alterações rodam uma por vez e vão até o fim mesmo se quem pediu for cancelado (ex.: tela fechada). */
+    private suspend fun <T> mutate(block: suspend () -> T): T =
+        withContext(NonCancellable) { mutex.withLock { block() } }
 }
 ```
 
 - [ ] **Step 6: Rodar e ver passar**
 
 Run: `./gradlew :app:testDebugUnitTest --tests "app.lembretes.data.TaskRepositoryTest"`
-Expected: `BUILD SUCCESSFUL` (17 testes).
+Expected: `BUILD SUCCESSFUL` (20 testes).
 
 - [ ] **Step 7: Conferir que o Room compila (KSP valida as consultas)**
 
@@ -1696,11 +1773,20 @@ class SystemEventsReceiver : BroadcastReceiver() {
 package app.lembretes.widget
 
 import android.content.Context
+import android.util.Log
 import androidx.glance.appwidget.updateAll
+import kotlinx.coroutines.CancellationException
 
 class GlanceWidgetUpdater(private val context: Context) : WidgetUpdater {
     override suspend fun update() {
-        TasksWidget().updateAll(context)
+        try {
+            TasksWidget().updateAll(context)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // O widget é um extra: uma falha ao redesenhá-lo não pode derrubar a alteração já gravada.
+            Log.w("Lembretes", "Falha ao atualizar o widget", e)
+        }
     }
 }
 ```
@@ -3066,7 +3152,7 @@ Em `docs/superpowers/specs/2026-11-30-lembretes-widget-design.md`:
 - [ ] **Step 4: Rodar tudo de novo**
 
 Run: `./gradlew clean testDebugUnitTest assembleDebug`
-Expected: `BUILD SUCCESSFUL`, com 43 testes passando.
+Expected: `BUILD SUCCESSFUL`, com 46 testes passando.
 
 - [ ] **Step 5: Commit**
 
