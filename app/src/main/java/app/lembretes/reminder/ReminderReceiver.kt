@@ -14,7 +14,7 @@ class ReminderReceiver : BroadcastReceiver() {
         val container = (context.applicationContext as LembretesApp).container
         launchAsync(container.appScope) {
             when (intent.action) {
-                ACTION_REMIND -> container.repository.onReminderFired(taskId)?.let { Notifications.show(context, it) }
+                ACTION_REMIND -> container.repository.onReminderFired(taskId) { Notifications.show(context, it) }
                 ACTION_COMPLETE -> container.repository.complete(taskId)
             }
         }

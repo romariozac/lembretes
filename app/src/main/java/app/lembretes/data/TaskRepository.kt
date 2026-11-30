@@ -59,7 +59,6 @@ class TaskRepository(
             syncAlarm(saved)
             saved.id
         }
-        widgetUpdater.update()
         return id
     }
 
@@ -73,7 +72,6 @@ class TaskRepository(
             scheduler.cancel(id)
             scheduler.dismissNotification(id)
         }
-        widgetUpdater.update()
     }
 
     suspend fun reopen(id: Long) {
@@ -85,7 +83,6 @@ class TaskRepository(
                 syncAlarm(reopened)
             }
         }
-        widgetUpdater.update()
     }
 
     suspend fun delete(id: Long) {
@@ -94,7 +91,6 @@ class TaskRepository(
             scheduler.cancel(id)
             scheduler.dismissNotification(id)
         }
-        widgetUpdater.update()
     }
 
     /**
@@ -110,17 +106,17 @@ class TaskRepository(
                 if (dueAt != null && shouldSchedule(task, now)) scheduler.schedule(task.id, dueAt)
             }
         }
-        widgetUpdater.update()
     }
 
     /**
-     * Chamado quando o alarme dispara. Devolve a tarefa a notificar, ou null se não há o que avisar:
-     * tarefa excluída, concluída, sem lembrete ou com o lembrete mudado para mais tarde.
+     * Chamado quando o alarme dispara. Se a tarefa ainda merece aviso (pendente, com lembrete vencido),
+     * chama [notify] com ela; depois atualiza o widget. Tarefa excluída, concluída, sem lembrete ou
+     * com o lembrete mudado para mais tarde não gera aviso.
      */
-    suspend fun onReminderFired(id: Long): Task? {
-        val task = dao.get(id)?.takeIf { !it.done && it.dueAt != null && it.dueAt <= now() }
-        widgetUpdater.update()
-        return task
+    suspend fun onReminderFired(id: Long, notify: (Task) -> Unit) {
+        mutate {
+            dao.get(id)?.takeIf { !it.done && it.dueAt != null && it.dueAt <= now() }?.let(notify)
+        }
     }
 
     private fun syncAlarm(task: Task) {
@@ -134,7 +130,14 @@ class TaskRepository(
 
     private fun now(): Long = clock.millis()
 
-    /** Alterações rodam uma por vez e vão até o fim mesmo se quem pediu for cancelado (ex.: tela fechada). */
+    /**
+     * Alterações rodam uma por vez e vão até o fim, atualização do widget incluída, mesmo se quem
+     * pediu for cancelado (ex.: tela fechada). O widget é atualizado fora do mutex.
+     */
     private suspend fun <T> mutate(block: suspend () -> T): T =
-        withContext(NonCancellable) { mutex.withLock { block() } }
+        withContext(NonCancellable) {
+            val result = mutex.withLock { block() }
+            widgetUpdater.update()
+            result
+        }
 }

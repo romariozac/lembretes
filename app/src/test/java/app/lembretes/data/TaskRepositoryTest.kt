@@ -176,7 +176,10 @@ class TaskRepositoryTest {
         val id = repository.save(Task(title = "Remédio", dueAt = now))
         widget.updates = 0
 
-        assertEquals("Remédio", repository.onReminderFired(id)?.title)
+        val notified = mutableListOf<Task>()
+        repository.onReminderFired(id) { notified += it }
+
+        assertEquals(listOf("Remédio"), notified.map { it.title })
         assertEquals(1, widget.updates)
     }
 
@@ -185,15 +188,43 @@ class TaskRepositoryTest {
         val id = repository.save(Task(title = "Remédio", dueAt = now + 60_000))
         repository.complete(id)
 
-        assertNull(repository.onReminderFired(id))
-        assertNull(repository.onReminderFired(999))
+        val notified = mutableListOf<Task>()
+        repository.onReminderFired(id) { notified += it }
+        repository.onReminderFired(999) { notified += it }
+
+        assertTrue(notified.isEmpty())
     }
 
     @Test
     fun `alarme de lembrete mudado para mais tarde é ignorado`() = runTest {
         val id = repository.save(Task(title = "Remédio", dueAt = now + 60_000))
 
-        assertNull(repository.onReminderFired(id))
+        val notified = mutableListOf<Task>()
+        repository.onReminderFired(id) { notified += it }
+
+        assertTrue(notified.isEmpty())
+    }
+
+    @Test
+    fun `aviso sai antes da atualização do widget`() = runTest {
+        val events = mutableListOf<String>()
+        val recordingWidget = object : app.lembretes.widget.WidgetUpdater {
+            override suspend fun update() {
+                events += "widget"
+            }
+        }
+        val repo = TaskRepository(
+            dao = dao,
+            scheduler = scheduler,
+            widgetUpdater = recordingWidget,
+            clock = Clock.fixed(Instant.ofEpochMilli(now), ZoneOffset.UTC),
+        )
+        val id = repo.save(Task(title = "Remédio", dueAt = now))
+        events.clear()
+
+        repo.onReminderFired(id) { events += "notify" }
+
+        assertEquals(listOf("notify", "widget"), events)
     }
 
     @Test
