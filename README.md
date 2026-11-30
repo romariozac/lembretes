@@ -10,7 +10,7 @@ Funciona no Android 8.0 ou mais novo.
 
 ## Instalar no celular
 
-1. No GitHub, abra a aba **Actions** do repositório e entre na execução mais recente do workflow **Android** que terminou com sucesso. (é preciso estar logado no GitHub para baixar)
+1. No GitHub, abra a aba **Actions** do repositório e entre na execução mais recente do workflow **Android** que terminou com sucesso (é preciso estar logado no GitHub para baixar).
 2. Em **Artifacts**, baixe **lembretes-apk**. Vem um `.zip`: extraia e use o `app-debug.apk` que está dentro.
 3. Passe o `app-debug.apk` para o celular e toque nele para instalar.
 4. Se o Android pedir, permita "instalar apps desconhecidos" para o app que abriu o arquivo.
